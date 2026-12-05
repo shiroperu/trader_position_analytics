@@ -10,16 +10,17 @@ Hyperliquid の収益ランキング上位100名から選定した26名のトレ
 
 - **Phase 1 — ポジション取得**: Hyperliquid API から26名のポジション情報を取得し、Excel出力
 - **Phase 2 — センチメント分析**: トークンごとのLONG/SHORT比率、P&L、レバレッジを集計・可視化
-- **自動実行**: launchd による4時間間隔スケジューリング（0:00, 4:00, 8:00, 12:00, 16:00, 20:00）
+- **自動実行**: VPS の systemd timer で 1 日 1 回（JST 06:00）
 - **トレンド比較**: 前回実行結果との差分を検出し、センチメント変化を追跡
 
 ## セットアップ
 
 ### 前提条件
 
-- Python 3.10+
-- macOS（launchd スケジューリング使用時）
+- **本番運用**: Ubuntu 24.04 LTS VPS + Python 3.14（systemd timer による定期実行）
+- **開発・手動実行**: macOS / Linux + Python 3.10+
 - インターネット接続（Hyperliquid API アクセス）
+- Slack Bot Token（Excel 投稿 + センチメント差分通知用）
 
 ### インストール
 
@@ -62,19 +63,34 @@ python3 scripts/fetch_positions.py
 python3 scripts/analyze_sentiment.py
 ```
 
-### 自動スケジューリング（launchd）
+### 本番運用（VPS systemd timer）
+
+VPS 上では systemd timer が以下のスケジュールで自動実行する:
+
+`OnCalendar=*-*-* 06:00:00 Asia/Tokyo`（1 日 1 回 / JST 朝 6 時）
 
 ```bash
-# plist を登録
-cp com.dothax.hl-tracker.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.dothax.hl-tracker.plist
+# VPS 上での状態確認
+systemctl list-timers trader-position-analytics.timer
+sudo systemctl status trader-position-analytics.service
 
-# ステータス確認
-launchctl list | grep hl-tracker
+# ログ確認
+sudo journalctl -u trader-position-analytics.service -e
+tail -f /opt/trader_position_analytics/logs/hl_*.log
 
-# 停止・解除
-launchctl unload ~/Library/LaunchAgents/com.dothax.hl-tracker.plist
+# 手動実行（smoke test 等）
+sudo systemctl start trader-position-analytics.service
+
+# 停止 / 再開
+sudo systemctl stop trader-position-analytics.timer
+sudo systemctl start trader-position-analytics.timer
 ```
+
+VPS 初期セットアップ手順は [tasks/vps-migration.md](tasks/vps-migration.md) を参照。
+
+### デプロイ（GitHub Actions）
+
+`main` ブランチで [.github/workflows/deploy.yml](.github/workflows/deploy.yml) の **"Run workflow"** を手動トリガすると、rsync で VPS に同期 + `.env` を Secrets から再生成 + `systemd daemon-reload` まで自動実行される。
 
 ## 出力ファイル
 
@@ -143,22 +159,31 @@ trader_position_analytics/
 │   ├── store_chromadb.py         # Phase 3: ChromaDB保存
 │   ├── query_chromadb.py         # ChromaDBクエリツール
 │   └── test_edge_cases.py        # エッジケーステスト
-├── data/                         # 出力Excel（実行時生成）
-├── chromadb_data/                # ChromaDB永続データ（実行時生成）
-├── logs/                         # ログファイル（実行時生成）
+├── deploy/
+│   ├── systemd/
+│   │   ├── trader-position-analytics.service  # VPS systemd unit
+│   │   └── trader-position-analytics.timer    # 1日8回スケジュール
+│   └── install.sh                # VPS bootstrap script (sudo cp + systemctl enable)
+├── .github/workflows/
+│   └── deploy.yml                # GHA workflow_dispatch デプロイ
+├── tasks/                        # VPS 移行計画 / 運用メモ
+├── legacy/                       # 旧 launchd 関連ファイル（退役済）
+├── data/                         # 出力Excel（実行時生成、VPS 永続）
+├── chromadb_data/                # ChromaDB永続データ（実行時生成、VPS 永続）
+├── logs/                         # ログファイル（実行時生成、VPS 永続）
 ├── sample/                       # サンプル・参考ファイル
 ├── requirements.txt              # Python依存パッケージ
-├── REQUIREMENTS.md               # 技術要件定義書
-└── com.dothax.hl-tracker.plist   # launchd スケジュール設定
+├── .env.example                  # 環境変数テンプレート
+└── REQUIREMENTS.md               # 技術要件定義書
 ```
 
 ## 実行フロー
 
 ```
-launchd（4時間間隔）
+VPS systemd timer (00,04,06,08,12,16,20,22 JST = 1日8回)
     │
     ▼
-run_all.py
+run_all.py --excel
     │
     ├── Phase 1: fetch_positions.py
     │   └── Hyperliquid API × 26トレーダー
@@ -172,6 +197,12 @@ run_all.py
     ├── Phase 3: store_chromadb.py
     │   └── センチメント・マトリクスデータをChromaDBに保存
     │   └── セマンティック検索・時系列分析・RAG連携用
+    │
+    ├── Phase 4: crypto-research-agent (dexter) cli 経由で
+    │   └── Slack に「分析の示唆（センチメント差分）」を投稿
+    │
+    ├── Phase 4b: Slack に Excel ファイル 2 枚をアップロード
+    │   └── hl_positions_*.xlsx + hl_analysis_*.xlsx
     │
     └── logs/hl_*.log
 ```

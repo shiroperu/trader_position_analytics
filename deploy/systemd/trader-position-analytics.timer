@@ -1,8 +1,8 @@
 [Unit]
-Description=Run Hyperliquid Position Tracker every 4h (00,04,06,08,12,16,20,22 JST)
+Description=Run Hyperliquid Position Tracker daily at 06:00 JST
 
 [Timer]
-OnCalendar=*-*-* 00,04,06,08,12,16,20,22:00:00
+OnCalendar=*-*-* 06:00:00 Asia/Tokyo
 Persistent=true
 Unit=trader-position-analytics.service
 
